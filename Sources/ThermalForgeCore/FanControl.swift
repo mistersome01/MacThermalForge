@@ -15,6 +15,11 @@ public enum ThermalForgeError: Error, CustomStringConvertible {
     case readFailed(String)
     case writeFailed(String)
     case rpmOutOfRange(requested: Float, min: Float, max: Float)
+    /// A reset to Apple's automatic control was sent, but this fan still reads manual.
+    case resetNotConfirmed(fan: Int)
+    /// The fans read automatic, but Ftst (M1-M4) is still set, which keeps
+    /// thermalmonitord from taking them back.
+    case unlockNotCleared
 
     public var description: String {
         switch self {
@@ -28,6 +33,10 @@ public enum ThermalForgeError: Error, CustomStringConvertible {
             return "Failed to write SMC key: \(key). Run with sudo."
         case .rpmOutOfRange(let req, let min, let max):
             return "RPM \(Int(req)) is out of range [\(Int(min))–\(Int(max))]"
+        case .resetNotConfirmed(let fan):
+            return "Fan \(fan) is still under manual control: the reset to Apple defaults did not take effect. Run: sudo thermalforge auto"
+        case .unlockNotCleared:
+            return "macOS has not been given fan control back: the fan unlock (Ftst) is still set. Run: sudo thermalforge auto"
         }
     }
 }
@@ -319,23 +328,65 @@ public final class FanControl {
 
     // MARK: - Reset
 
-    /// Reset all fans to Apple defaults (auto mode, thermalmonitord resumes)
+    /// Reset all fans to Apple defaults (auto mode, thermalmonitord resumes).
+    ///
+    /// The reset is confirmed by reading each fan's mode back: if a fan still reads
+    /// manual afterwards this throws instead of reporting a reset that didn't
+    /// happen, so the daemon, the watchdog and the CLI can retry or tell the user.
     public func resetAuto() throws {
         let count = try fanCount()
 
         for i in 0..<count {
             let modeKey = SMCFanKey.key(modeKeyTemplate, fan: i)
-            _ = smc.writeKey(modeKey, bytes: [0])
+            let modeAccepted = smc.writeKey(modeKey, bytes: [0])
 
-            let targetKey = SMCFanKey.key(SMCFanKey.target, fan: i)
-            _ = smc.writeKey(targetKey, bytes: floatToSMCBytes(0))
+            // A fan whose mode write was rejected may still be in manual mode. A
+            // target of 0 there would command a stopped fan, so leave its target.
+            if modeAccepted {
+                let targetKey = SMCFanKey.key(SMCFanKey.target, fan: i)
+                _ = smc.writeKey(targetKey, bytes: floatToSMCBytes(0))
+            }
         }
 
         // Reset Ftst if it exists — thermalmonitord reclaims control
         if hasFtst {
             _ = smc.writeKey(SMCFanKey.forceTest, bytes: [0])
         }
+
+        // Give the SMC a moment to report the new mode before calling it a failure.
+        var problem = resetProblem(count: count)
+        var checks = 1
+        while problem != nil && checks < Self.resetConfirmChecks {
+            Thread.sleep(forTimeInterval: Self.resetConfirmInterval)
+            problem = resetProblem(count: count)
+            checks += 1
+        }
+        if let problem {
+            log("Reset to Apple defaults NOT confirmed: \(problem)")
+            throw problem
+        }
         log("Reset to Apple defaults")
+    }
+
+    private static let resetConfirmChecks = 5
+    private static let resetConfirmInterval: TimeInterval = 0.2
+
+    /// What still shows ThermalForge in control after a reset: a fan whose mode reads
+    /// manual (1), or Ftst still set. nil when neither does. A key that can't be read
+    /// counts as fine: the reset can't be checked there, and failing every reset on
+    /// such a machine would be worse than not checking.
+    private func resetProblem(count: Int) -> ThermalForgeError? {
+        for i in 0..<count {
+            let result = smc.readKey(SMCFanKey.key(modeKeyTemplate, fan: i))
+            if result.success, let mode = result.bytes.first, mode == 1 {
+                return .resetNotConfirmed(fan: i)
+            }
+        }
+        if hasFtst {
+            let result = smc.readKey(SMCFanKey.forceTest)
+            if result.success, let ftst = result.bytes.first, ftst != 0 { return .unlockNotCleared }
+        }
+        return nil
     }
 
     // MARK: - Thermal Sensor Keys

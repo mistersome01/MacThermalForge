@@ -117,6 +117,19 @@ func reportRoute(_ route: FanRoute) {
     FileHandle.standardError.write(Data(message.utf8))
 }
 
+/// Warn when a manual hold was just set on a Mac where no CPU/GPU temperature
+/// sensor is recognised: the 95°C safety override can't see heat there.
+func warnIfNoSafetySensors() {
+    guard let fc = try? FanControl(), let status = try? fc.status(),
+          status.safetyPeakTemp <= 0 else { return }
+    let message = """
+        ⚠️  No CPU/GPU temperature sensor is recognised on this Mac, so the 95°C safety \
+        override can't protect this hold. Release it with:  thermalforge auto
+
+        """
+    FileHandle.standardError.write(Data(message.utf8))
+}
+
 // MARK: - Max
 
 struct Max: ParsableCommand {
@@ -131,6 +144,7 @@ struct Max: ParsableCommand {
         // handles the version query and reportRoute the single mismatch warning.
         let (route, _, _) = try FanCommandRouter.apply(.setMax, oneshot: true)
         reportRoute(route)
+        warnIfNoSafetySensors()
 
         // Status readout is a read — works without root regardless of route.
         if let fc = try? FanControl(), let status = try? fc.status() {
@@ -219,6 +233,7 @@ struct SetSpeed: ParsableCommand {
 
     func run() throws {
         let target = Float(rpm)
+        defer { warnIfNoSafetySensors() }
 
         if let index = fan {
             // Per-fan now routes through the daemon too (0.1.5 `setfan`); older
@@ -571,7 +586,16 @@ struct Log: ParsableCommand {
     func run() throws {
         let fc = try FanControl()
 
-        let durationSec: TimeInterval? = duration.flatMap { parseDuration($0) }
+        // Reject a duration that can't be used instead of silently recording
+        // forever (unparseable) or crashing later (inf/nan) — upstream #66.
+        var durationSec: TimeInterval?
+        if let text = duration {
+            guard let parsed = parseDuration(text), parsed.isFinite, parsed > 0,
+                  parsed <= 366 * 24 * 3600 else {
+                throw ValidationError("Invalid --duration '\(text)'. Use a positive time such as 90s, 30m or 2h.")
+            }
+            durationSec = parsed
+        }
         let outputURL = output.map { URL(fileURLWithPath: $0) }
 
         let logger = try ThermalLogger(

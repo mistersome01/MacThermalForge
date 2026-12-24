@@ -166,6 +166,18 @@ struct MenuBarView: View {
             Divider().padding(.vertical, 4)
 
             // Footer
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Enable Roman's changes", isOn: $appState.romanChangesEnabled)
+                Text(appState.romanChangesEnabled
+                     ? "On: faster fan response when hot. Turn off to compare with the original."
+                     : "Off: original fan behaviour.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
+
             Toggle("°F / °C", isOn: $appState.useFahrenheit)
                 .padding(.horizontal, 12)
             Toggle("Launch at Login", isOn: $appState.launchAtLogin)

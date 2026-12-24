@@ -45,6 +45,48 @@ public enum MonitorState: Equatable {
     case safetyOverride
 }
 
+// MARK: - Smart Response Tuning
+
+/// How fast the Smart profile reacts. Pure functions, so the rules are unit-tested
+/// without hardware.
+///
+/// The stock behaviour waited the full sustained-trigger time and then ramped at a
+/// fixed 5%/s whatever the temperature, so a sudden heavy load took roughly half a
+/// minute to reach full fan speed. These rules keep the quiet, filtered behaviour
+/// at moderate temperatures and only speed things up when the chip is already hot
+/// or heating quickly.
+public enum SmartResponse {
+    /// At or above this the sustained-trigger wait is skipped: a chip this hot is
+    /// not a transient blip worth waiting out.
+    public static let urgentTemp: Float = 75
+    /// Ramp-up speeds up between these two temperatures…
+    public static let rampBoostStart: Float = 65
+    public static let rampBoostFull: Float = 85
+    /// …or as the heating rate approaches this many °C per second.
+    public static let rampBoostFullRate: Float = 3
+    /// Largest multiple of the profile's ramp-up rate.
+    public static let maxRampMultiplier: Float = 4
+
+    public static func skipsSustainedTrigger(peakTemp: Float) -> Bool {
+        peakTemp >= urgentTemp
+    }
+
+    /// 1 (the profile's own rate) when cool and steady, rising to `maxRampMultiplier`
+    /// when hot or heating fast. Never below 1; never applied to ramp-down.
+    public static func rampUpMultiplier(peakTemp: Float, rate: Float) -> Float {
+        let byTemp = (peakTemp - rampBoostStart) / (rampBoostFull - rampBoostStart)
+        let byRate = rate / rampBoostFullRate
+        let urgency = min(max(max(byTemp, byRate), 0), 1)
+        return 1 + (maxRampMultiplier - 1) * urgency
+    }
+
+    /// Where a ramp-up starts from. A spinning fan is never below its minimum, so
+    /// ramping from 0% spent the first seconds on speeds the fan can't run at.
+    public static func rampUpBase(lastApplied: Float, minPercent: Float) -> Float {
+        max(lastApplied, minPercent)
+    }
+}
+
 // MARK: - Thermal Monitor
 
 public final class ThermalMonitor {
@@ -70,6 +112,7 @@ public final class ThermalMonitor {
     private static let uiUpdateCadence = 5
 
     private var tickCounter = 0
+    private var warnedNoSafetySensors = false
 
     // MARK: - Fan State
 
@@ -112,10 +155,25 @@ public final class ThermalMonitor {
     /// Called when a fan command needs to be executed (may require privilege)
     public var onFanCommand: ((FanCommand) throws -> Void)?
 
-    public init(fanControl: FanControl, profile: FanProfile = .silent) {
+    /// Whether this copy's fan-response changes (SmartResponse) are in effect. Off
+    /// restores the original developer's behaviour, so the two can be compared.
+    /// Read and written only on the monitor queue.
+    private var tunedResponse: Bool
+
+    public init(fanControl: FanControl, profile: FanProfile = .silent, tunedResponse: Bool = true) {
         self.fanControl = fanControl
         self.activeProfile = profile
         self.tickInterval = 0.1
+        self.tunedResponse = tunedResponse
+    }
+
+    /// Switch between this copy's fan response (true) and the original's (false).
+    /// Takes effect on the next tick; fan state is left as it is.
+    public func setTunedResponse(_ value: Bool) {
+        queue.async {
+            self.tunedResponse = value
+            TFLogger.shared.profile("Fan response: \(value ? "Roman's changes ON" : "original behaviour")")
+        }
     }
 
     // MARK: - Lifecycle
@@ -171,6 +229,10 @@ public final class ThermalMonitor {
         // Peak CPU (TC/Tp) + GPU (TG/Tg) — the shared safety-floor sensor extraction,
         // so the client monitor and the daemon's floor read the identical value.
         let maxTemp = status.safetyPeakTemp
+        if maxTemp <= 0 && !warnedNoSafetySensors {
+            warnedNoSafetySensors = true
+            TFLogger.shared.error("No CPU/GPU temperature sensor recognised on this Mac: profiles and the 95°C safety override can't react. Run `thermalforge discover` and report the output.")
+        }
 
         // Monitor cadence: process capture + anomaly detection (every 2 seconds)
         if tickCounter % Self.monitorCadence == 0 {
@@ -329,9 +391,10 @@ public final class ThermalMonitor {
             return
         }
 
-        // Sustained trigger: per-profile duration
+        // Sustained trigger: per-profile duration — skipped when already hot
         let sustainedTicksNeeded = Int(activeProfile.curve.sustainedTriggerSec / tickInterval)
-        if !fansCurrentlyRunning && sustainedAboveCount < sustainedTicksNeeded {
+        if !fansCurrentlyRunning && sustainedAboveCount < sustainedTicksNeeded
+            && !(tunedResponse && SmartResponse.skipsSustainedTrigger(peakTemp: peakTemp)) {
             if sustainedAboveCount == 1 {
                 TFLogger.shared.fan("Sustained trigger: \(String(format: "%.1f", peakTemp))°C — waiting (\(sustainedAboveCount)/\(sustainedTicksNeeded)) [Smart]")
             }
@@ -372,11 +435,15 @@ public final class ThermalMonitor {
         }
 
         // Ramp governors — per-profile rates, per-tick amounts
-        let rampUp = activeProfile.curve.rampUpPerSec * tickInterval
+        let rampBoost = tunedResponse ? SmartResponse.rampUpMultiplier(peakTemp: peakTemp, rate: rate) : 1
+        let rampUp = activeProfile.curve.rampUpPerSec * tickInterval * rampBoost
         let rampDown = activeProfile.curve.rampDownPerSec * tickInterval
 
         if targetPct > lastAppliedRPMPercent {
-            targetPct = min(targetPct, lastAppliedRPMPercent + rampUp)
+            let base = tunedResponse
+                ? SmartResponse.rampUpBase(lastApplied: lastAppliedRPMPercent, minPercent: minPct)
+                : lastAppliedRPMPercent
+            targetPct = min(targetPct, base + rampUp)
         } else if targetPct < lastAppliedRPMPercent {
             targetPct = max(targetPct, lastAppliedRPMPercent - rampDown)
         }
@@ -462,8 +529,12 @@ public final class ThermalMonitor {
 
         if targetPct > lastAppliedRPMPercent {
             if !curve.instantEngage {
-                // Governed ramp-up
-                targetPct = min(targetPct, lastAppliedRPMPercent + rampUp)
+                // Governed ramp-up, starting from the fan's real floor (minimum RPM)
+                let base = tunedResponse
+                    ? SmartResponse.rampUpBase(lastApplied: lastAppliedRPMPercent,
+                                               minPercent: minRPM / maxRPM)
+                    : lastAppliedRPMPercent
+                targetPct = min(targetPct, base + rampUp)
             }
             // instantEngage: skip governor, jump directly to target
         } else if targetPct < lastAppliedRPMPercent {

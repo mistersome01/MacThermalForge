@@ -26,6 +26,16 @@ final class AppState: ObservableObject {
     @Published var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled) {
         didSet { updateLoginItem() }
     }
+    /// "Roman's changes": this copy's faster fan response (SmartResponse). Off runs the
+    /// original developer's fan behaviour so the two can be compared side by side.
+    /// On by default; the choice is remembered. Safety fixes are not part of the
+    /// switch — they stay on either way.
+    @Published var romanChangesEnabled: Bool = ((UserDefaults.standard.object(forKey: "romanChangesEnabled") as? Bool) ?? true) {
+        didSet {
+            UserDefaults.standard.set(romanChangesEnabled, forKey: "romanChangesEnabled")
+            monitor?.setTunedResponse(romanChangesEnabled)
+        }
+    }
     /// The running daemon's version when it differs from this app's build, else
     /// nil. Non-nil drives the "update needed" banner and menu bar badge — the
     /// long-lived daemon keeps running the old binary after a `brew upgrade`
@@ -342,7 +352,8 @@ final class AppState: ObservableObject {
     func startMonitoring() {
         guard let fc = try? FanControl() else { return }
 
-        let monitor = ThermalMonitor(fanControl: fc, profile: activeProfile)
+        let monitor = ThermalMonitor(fanControl: fc, profile: activeProfile,
+                                     tunedResponse: romanChangesEnabled)
         monitor.onUpdate = { [weak self] status, profile, state in
             Task { @MainActor [weak self] in
                 self?.latestStatus = status
@@ -493,7 +504,14 @@ final class AppState: ObservableObject {
 
     // MARK: - Launch at Login
 
+    private var changingLoginItem = false
+
     private func updateLoginItem() {
+        // The revert below assigns launchAtLogin, which fires didSet again; without
+        // this guard a failing service looped register/unregister (upstream #67).
+        guard !changingLoginItem else { return }
+        changingLoginItem = true
+        defer { changingLoginItem = false }
         do {
             if launchAtLogin {
                 try SMAppService.mainApp.register()

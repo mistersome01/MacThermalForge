@@ -773,6 +773,11 @@ public final class DaemonServer {
         return peak > 0 ? peak : nil
     }
 
+    /// Consecutive floor ticks with a hold but no readable sensor. Touched only by
+    /// the thermal floor's own thread.
+    private var floorBlindTicks = 0
+    private static let floorBlindWarningTicks = 10
+
     private func thermalTick() {
         // Read hold/suspension FIRST, and skip the SMC sweep entirely when there is no
         // hold and we aren't already overriding. Rationale (we will be asked): the floor
@@ -790,7 +795,16 @@ public final class DaemonServer {
 
         guard suspended || heldCommand != nil else { return }
 
-        guard let temp = currentSafetyTemp() else { return }
+        guard let temp = currentSafetyTemp() else {
+            // No CPU/GPU sensor could be read, so the floor can't protect this hold.
+            // Say so once (per run of unreadable ticks) instead of failing silently.
+            floorBlindTicks += 1
+            if floorBlindTicks == Self.floorBlindWarningTicks {
+                DaemonLog.error("ThermalForge daemon: thermal floor can't read any CPU/GPU temperature sensor on this Mac; the \(Int(thermalFloor.threshold))°C safety override is NOT protecting the current hold (\(heldCommand ?? "none"))")
+            }
+            return
+        }
+        floorBlindTicks = 0
 
         switch thermalFloor.evaluate(temp: temp, holdCommand: heldCommand, suspended: suspended) {
         case .none:
@@ -799,27 +813,30 @@ public final class DaemonServer {
         case .engage:
             // Override the below-max hold to max. Direct SMC write — NEVER recordHold,
             // so the user's command + lastBeat are preserved for restore.
+            // The flag changes before smcLock is released, so a wake re-apply or a client
+            // command can't slip in between and lower the fans we just raised.
             smcLock.lock()
             let ok = (try? fanControl.setMax()) != nil
+            if ok { stateLock.lock(); safetySuspended = true; stateLock.unlock() }
             smcLock.unlock()
             guard ok else { return }
-            stateLock.lock(); safetySuspended = true; stateLock.unlock()
             DaemonLog.notice("ThermalForge daemon: thermal floor engaged at \(String(format: "%.1f", temp))°C; fans held at max (was \(heldCommand ?? "none"))")
 
         case .restore:
             // Re-read the hold at restore time — if none of ours is left to restore,
             // hand the fans back to Apple's auto control.
+            // Held under smcLock throughout, for the same reason as .engage.
+            smcLock.lock()
             stateLock.lock()
             let restoreCommand = hold.command
             stateLock.unlock()
-            smcLock.lock()
             if let cmd = restoreCommand {
                 try? applyCommandString(cmd)
             } else {
                 try? fanControl.resetAuto()
             }
-            smcLock.unlock()
             stateLock.lock(); safetySuspended = false; stateLock.unlock()
+            smcLock.unlock()
             DaemonLog.notice("ThermalForge daemon: thermal floor cleared at \(String(format: "%.1f", temp))°C; \(restoreCommand.map { "restored \($0)" } ?? "reset to auto")")
         }
     }
@@ -879,9 +896,26 @@ public final class DaemonServer {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.0) { [self] in
             smcLock.lock()
             defer { smcLock.unlock() }
+            // Read the hold again now, not two seconds ago: it may have been released
+            // or replaced meanwhile. And while the thermal floor is holding fans at
+            // max, re-apply MAX, not the user's lower hold — otherwise the daemon
+            // would still believe the override is active while the fans run slow.
+            stateLock.lock()
+            let current = hold.command
+            let suspended = safetySuspended
+            stateLock.unlock()
+            guard let current else {
+                DaemonLog.notice("ThermalForge daemon: hold released before the wake re-apply; nothing to do")
+                return
+            }
             do {
-                try applyCommandString(command)
-                DaemonLog.notice("ThermalForge daemon: re-applied after wake")
+                if suspended {
+                    try fanControl.setMax()
+                    DaemonLog.notice("ThermalForge daemon: re-applied max after wake (thermal floor active)")
+                } else {
+                    try applyCommandString(current)
+                    DaemonLog.notice("ThermalForge daemon: re-applied after wake")
+                }
             } catch {
                 DaemonLog.error("ThermalForge daemon: wake re-apply failed: \(error)")
             }

@@ -9,7 +9,8 @@
 //
 
 public enum ThermalForgeVersion {
-    public static let current = "0.2.3"
+    /// 0.2.3.1 = upstream main after 0.2.3 plus this copy's own fixes (see CHANGES-FORK.md).
+    public static let current = "0.2.3.1"
 
     /// Daemons at or above this version understand the fan-command protocol
     /// additions from 0.1.5: the `oneshot` token (unsupervised holds that don't
