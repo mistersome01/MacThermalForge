@@ -24,6 +24,8 @@ in the running app is not.
   the daemon logs that the 95°C override is not protecting the current hold, the app
   logs it once, and `thermalforge max` / `set` print a warning.
 
+- **More M5 sensors.** Seven CPU/GPU sensors found on a 14-inch M5 MacBook Pro
+  (Mac17,2) are now read; the original list covered one of its GPU sensors.
 - **The app's 95°C override checks itself.** It asked for maximum fan speed once and never
   looked again. It now checks every 5 seconds and asks again if the fans aren't there.
   (`ThermalMonitor.swift`)

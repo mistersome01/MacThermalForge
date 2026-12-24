@@ -404,6 +404,11 @@ public final class FanControl {
         // GPU (flt — M1-M4, and ioft 8-byte — M5 Max)
         "Tg05", "Tg0D", "Tg0L", "Tg0T", "Tg0f", "Tg0j",
         "TG0B", "TG0H", "TG0V",
+        // M5 (Mac17,2, from its `discover` output): the list above matched only 4 of its
+        // 14 Tp and 1 of its 23 Tg keys. These were the warmest of the rest; not all
+        // are added because every key is read on every tick.
+        "Tp00", "Tp0O", "Tp0a",
+        "Tg0U", "Tg0g", "Tg1c", "Tg1o",
         // Memory
         "Tm02", "Tm06", "Tm08", "Tm09", "TRDX", "TMVR",
         // Power delivery
