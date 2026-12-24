@@ -36,6 +36,10 @@ final class AppState: ObservableObject {
             monitor?.setTunedResponse(romanChangesEnabled)
         }
     }
+    /// True while "Record test data" is writing a file. Never remembered across launches.
+    @Published private(set) var isRecording = false
+    @Published private(set) var recordingError: String?
+    private var recorder: DebugRecorder?
     /// The running daemon's version when it differs from this app's build, else
     /// nil. Non-nil drives the "update needed" banner and menu bar badge — the
     /// long-lived daemon keeps running the old binary after a `brew upgrade`
@@ -359,6 +363,7 @@ final class AppState: ObservableObject {
                 self?.latestStatus = status
                 self?.activeProfile = profile
                 self?.monitorState = state
+                self?.recordSample(status, profile: profile, state: state)
                 // Max of only the displayed sensors
                 // Peak across all CPU and GPU sensors for menu bar display
                 let displayPrefixes = ["TC", "Tp", "TG", "Tg"]
@@ -499,6 +504,44 @@ final class AppState: ObservableObject {
             } catch {
                 TFLogger.shared.error("Restart daemon failed to launch: \(error)")
             }
+        }
+    }
+
+    // MARK: - Test Recording
+
+    func startRecording() {
+        guard recorder == nil else { return }
+        recordingError = nil
+        do {
+            recorder = try DebugRecorder()
+            isRecording = true
+            TFLogger.shared.info("Test recording started")
+        } catch {
+            recordingError = "Couldn't start recording."
+            TFLogger.shared.error("Test recording couldn't start: \(error)")
+        }
+    }
+
+    /// Finish the file and show it in Finder, ready to send.
+    func stopRecording() {
+        guard let finished = recorder else { return }
+        finished.stop()
+        recorder = nil
+        isRecording = false
+        TFLogger.shared.info("Test recording saved")
+        NSWorkspace.shared.activateFileViewerSelecting([finished.url])
+    }
+
+    private func recordSample(_ status: ThermalStatus, profile: FanProfile, state: MonitorState) {
+        guard let recorder else { return }
+        do {
+            let more = try recorder.record(status, profile: profile.id, state: state,
+                                           changesOn: romanChangesEnabled)
+            if !more { stopRecording() }
+        } catch {
+            TFLogger.shared.error("Test recording stopped: \(error)")
+            recordingError = "Recording stopped: the file couldn't be written."
+            stopRecording()
         }
     }
 

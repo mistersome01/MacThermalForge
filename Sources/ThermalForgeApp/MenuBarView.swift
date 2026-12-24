@@ -178,6 +178,21 @@ struct MenuBarView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 4)
 
+            VStack(alignment: .leading, spacing: 2) {
+                Toggle("Record test data", isOn: Binding(
+                    get: { appState.isRecording },
+                    set: { $0 ? appState.startRecording() : appState.stopRecording() }
+                ))
+                Text(appState.recordingError ?? (appState.isRecording
+                     ? "Recording temperatures and fan speed. Turn off to save and show the file."
+                     : "Saves temperatures and fan speed to a file you can send."))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 4)
+
             Toggle("°F / °C", isOn: $appState.useFahrenheit)
                 .padding(.horizontal, 12)
             Toggle("Launch at Login", isOn: $appState.launchAtLogin)

@@ -52,6 +52,12 @@ original developer's, so the two can be compared without reinstalling. (The
 `thermalforge watch` command always uses the new behaviour.) The safety
 fixes, the efficiency change and the small fixes are not part of the switch.
 
+## Recording test data
+
+**Record test data** in the menu writes one row a second (temperatures, fan speed, profile,
+and whether Roman's changes are on) to a CSV file, and shows it in Finder when turned off.
+It stops by itself after 2 hours. It records no app names and sends nothing anywhere.
+
 ## Efficiency
 
 - Upstream PR #80 by Chandrahas Aroori: each sensor's size is cached, so a status read
