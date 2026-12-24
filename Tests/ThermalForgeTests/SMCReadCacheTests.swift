@@ -25,7 +25,7 @@ private func machSyscalls() -> Int32 {
 struct SMCReadCacheTests {
 
     @Test("Cached reads return the same keys and values, with fewer Mach calls",
-          .enabled(if: SMCConnection() != nil, "no AppleSMC on this machine"))
+          .enabled(if: (try? FanControl().status()) != nil, "no readable SMC fans on this machine"))
     func cachedStatusMatchesAndIsCheaper() throws {
         let fc = try FanControl()
         let first = try fc.status()   // cold: probes every key in thermalKeys
@@ -47,7 +47,7 @@ struct SMCReadCacheTests {
     }
 
     @Test("An absent key keeps failing, a present key keeps reading",
-          .enabled(if: SMCConnection() != nil, "no AppleSMC on this machine"))
+          .enabled(if: (try? FanControl().status()) != nil, "no readable SMC fans on this machine"))
     func absentAndPresentKeysAreStable() throws {
         let smc = try #require(SMCConnection())
         for _ in 0..<3 {

@@ -56,9 +56,14 @@ public enum MonitorState: Equatable {
 /// at moderate temperatures and only speed things up when the chip is already hot
 /// or heating quickly.
 public enum SmartResponse {
-    /// At or above this the sustained-trigger wait is skipped: a chip this hot is
-    /// not a transient blip worth waiting out.
+    /// Staying at or above this for `urgentSeconds` skips the rest of the
+    /// sustained-trigger wait. One reading isn't enough: a core can touch this for an
+    /// instant, and fans that start stay on until the chip is back below 50°C.
     public static let urgentTemp: Float = 75
+    public static let urgentSeconds: Float = 1
+    /// Ramp speed and heating rate use the average over this long, so a single
+    /// noisy reading can't make the fans surge.
+    public static let smoothingSeconds: Float = 2
     /// Ramp-up speeds up between these two temperatures…
     public static let rampBoostStart: Float = 65
     public static let rampBoostFull: Float = 85
@@ -67,8 +72,8 @@ public enum SmartResponse {
     /// Largest multiple of the profile's ramp-up rate.
     public static let maxRampMultiplier: Float = 4
 
-    public static func skipsSustainedTrigger(peakTemp: Float) -> Bool {
-        peakTemp >= urgentTemp
+    public static func skipsSustainedTrigger(secondsHot: Float) -> Bool {
+        secondsHot >= urgentSeconds
     }
 
     /// 1 (the profile's own rate) when cool and steady, rising to `maxRampMultiplier`
@@ -84,6 +89,26 @@ public enum SmartResponse {
     /// ramping from 0% spent the first seconds on speeds the fan can't run at.
     public static func rampUpBase(lastApplied: Float, minPercent: Float) -> Float {
         max(lastApplied, minPercent)
+    }
+}
+
+/// Average of the most recent readings.
+struct RollingAverage {
+    private let capacity: Int
+    private var values: [Float] = []
+
+    init(capacity: Int) { self.capacity = max(capacity, 1) }
+
+    mutating func add(_ value: Float) {
+        values.append(value)
+        if values.count > capacity { values.removeFirst() }
+    }
+
+    mutating func reset() { values.removeAll() }
+
+    /// 0 when nothing has been added.
+    var average: Float {
+        values.isEmpty ? 0 : values.reduce(0, +) / Float(values.count)
     }
 }
 
@@ -123,6 +148,12 @@ public final class ThermalMonitor {
     // MARK: - Smart Profile State
 
     private var tempHistory: [Float] = []
+
+    // Tuned response only. Kept up to date while it is off, so switching mid-ramp
+    // starts from real data.
+    private var smoothedTemp: RollingAverage
+    private var smoothedHistory: [Float] = []
+    private var hotTicks = 0
 
     // MARK: - Anomaly Detection
 
@@ -165,6 +196,7 @@ public final class ThermalMonitor {
         self.activeProfile = profile
         self.tickInterval = 0.1
         self.tunedResponse = tunedResponse
+        self.smoothedTemp = RollingAverage(capacity: Int((SmartResponse.smoothingSeconds / 0.1).rounded()))
     }
 
     /// Switch between this copy's fan response (true) and the original's (false).
@@ -207,6 +239,9 @@ public final class ThermalMonitor {
             if profile.id == "smart" {
                 // Reset Smart state and reload calibration data
                 tempHistory.removeAll()
+                smoothedTemp.reset()
+                smoothedHistory.removeAll()
+                hotTicks = 0
                 let loaded = CalibrationData.load()
                 if let error = loaded?.validationError {
                     TFLogger.shared.error("Calibration data rejected on reload: \(error)")
@@ -247,6 +282,15 @@ public final class ThermalMonitor {
                 fansCurrentlyRunning = true
                 lastAppliedRPMPercent = 1.0
                 TFLogger.shared.safety("Override triggered: \(String(format: "%.1f", maxTemp))°C — fans maxed")
+                overrideTicks = 0
+            } else {
+                // The command can be lost (daemon restarting, write refused). Check the
+                // fans every few seconds and ask again if they aren't being held at max.
+                overrideTicks += 1
+                if overrideTicks % Self.overrideRecheckTicks == 0 && !Self.fansHeldAtMax(status.fans) {
+                    applyCommand(.setMax)
+                    TFLogger.shared.safety("Override still active but fans are not at max — sent again")
+                }
             }
             if tickCounter % Self.uiUpdateCadence == 0 {
                 onUpdate?(status, activeProfile, state)
@@ -284,6 +328,16 @@ public final class ThermalMonitor {
         }
 
         tickCounter += 1
+    }
+
+    /// 50 × 0.1s = 5 seconds: well past the ~1s the SMC takes to report a new target,
+    /// and slow enough not to queue up behind a daemon that isn't answering.
+    private static let overrideRecheckTicks = 50
+    private var overrideTicks = 0
+
+    /// Every fan is under manual control with its target at (or within 2% of) maximum.
+    static func fansHeldAtMax(_ fans: [ThermalStatus.FanStatus]) -> Bool {
+        fans.allSatisfy { $0.mode == "manual" && Float($0.targetRPM) >= Float($0.maxRPM) * 0.98 }
     }
 
     // MARK: - Monitor Cadence (every 2 seconds)
@@ -366,6 +420,12 @@ public final class ThermalMonitor {
             tempHistory.append(peakTemp)
             if tempHistory.count > 4 { tempHistory.removeFirst() }
         }
+        smoothedTemp.add(peakTemp)
+        if tickCounter % Self.monitorCadence == 0 {
+            smoothedHistory.append(smoothedTemp.average)
+            if smoothedHistory.count > 4 { smoothedHistory.removeFirst() }
+        }
+        hotTicks = peakTemp >= SmartResponse.urgentTemp ? hotTicks + 1 : 0
 
         let maxRPM = status.fans.first.map { Float($0.maxRPM) } ?? 7826
         let minRPM = status.fans.first.map { Float($0.minRPM) } ?? 2317
@@ -391,10 +451,10 @@ public final class ThermalMonitor {
             return
         }
 
-        // Sustained trigger: per-profile duration — skipped when already hot
+        // Sustained trigger: per-profile duration — skipped once clearly hot
         let sustainedTicksNeeded = Int(activeProfile.curve.sustainedTriggerSec / tickInterval)
         if !fansCurrentlyRunning && sustainedAboveCount < sustainedTicksNeeded
-            && !(tunedResponse && SmartResponse.skipsSustainedTrigger(peakTemp: peakTemp)) {
+            && !(tunedResponse && SmartResponse.skipsSustainedTrigger(secondsHot: Float(hotTicks) * tickInterval)) {
             if sustainedAboveCount == 1 {
                 TFLogger.shared.fan("Sustained trigger: \(String(format: "%.1f", peakTemp))°C — waiting (\(sustainedAboveCount)/\(sustainedTicksNeeded)) [Smart]")
             }
@@ -435,7 +495,7 @@ public final class ThermalMonitor {
         }
 
         // Ramp governors — per-profile rates, per-tick amounts
-        let rampBoost = tunedResponse ? SmartResponse.rampUpMultiplier(peakTemp: peakTemp, rate: rate) : 1
+        let rampBoost = tunedResponse ? SmartResponse.rampUpMultiplier(peakTemp: smoothedTemp.average, rate: rate) : 1
         let rampUp = activeProfile.curve.rampUpPerSec * tickInterval * rampBoost
         let rampDown = activeProfile.curve.rampDownPerSec * tickInterval
 
@@ -468,11 +528,13 @@ public final class ThermalMonitor {
     /// Temperature rate of change in °C per second (smoothed over history).
     /// History is sampled at monitor cadence (2s), so this covers ~8 seconds.
     private func rateOfChange() -> Float {
-        guard tempHistory.count >= 2 else { return 0 }
-        let oldest = tempHistory.first!
-        let newest = tempHistory.last!
+        // The tuned response measures between 2-second averages, not single readings.
+        let history = tunedResponse ? smoothedHistory : tempHistory
+        guard history.count >= 2 else { return 0 }
+        let oldest = history.first!
+        let newest = history.last!
         // tempHistory sampled at monitor cadence (2s intervals)
-        let seconds = Float(tempHistory.count - 1) * Float(Self.monitorCadence) * tickInterval
+        let seconds = Float(history.count - 1) * Float(Self.monitorCadence) * tickInterval
         return (newest - oldest) / seconds
     }
 

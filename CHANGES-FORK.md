@@ -4,8 +4,9 @@ This is a personal copy of [ProducerGuy/ThermalForge](https://github.com/Produce
 (MIT), based on upstream `main` at commit `42bb534` (4 Oct 2026), which is newer than
 the 0.2.3 Homebrew release. It reports itself as version **0.2.3.1**.
 
-None of these changes has been run on real hardware yet. The logic changes to the
-Smart profile are covered by `Tests/ThermalForgeTests/SmartResponseTests.swift`.
+None of these changes has been run on real hardware yet. The Smart profile's rules are
+unit-tested in `Tests/ThermalForgeTests/SmartResponseTests.swift`; how they work together
+in the running app is not.
 
 ## Safety
 
@@ -23,29 +24,36 @@ Smart profile are covered by `Tests/ThermalForgeTests/SmartResponseTests.swift`.
   the daemon logs that the 95°C override is not protecting the current hold, the app
   logs it once, and `thermalforge max` / `set` print a warning.
 
+- **The app's 95°C override checks itself.** It asked for maximum fan speed once and never
+  looked again. It now checks every 5 seconds and asks again if the fans aren't there.
+  (`ThermalMonitor.swift`)
+
 ## Smart profile
 
-- Skips the 6-second wait when the chip is already at 75°C or more.
+- Cuts the 6-second wait short once the chip has been at 75°C or more for a full second.
+- Works out ramp speed and heating rate from a 2-second average, so one noisy reading
+  can't make the fans surge.
 - Ramps up to 4× faster when hot (65→85°C) or heating quickly (up to 3°C/s).
 - Ramps start from the fan's minimum speed instead of 0%, which removed several
   seconds in which the fan was asked for speeds it can't run at. This also applies to
   Balanced and Performance.
 
 In a simulation of a sudden heavy load (45→90°C in 5 s) full fan speed is reached about
-7 s after the load starts instead of about 27 s. Slow warm-ups and short
-blips below 75°C behave as before; a blip to 75°C or more now starts the fans at once.
+8 s after the load starts instead of about 27 s. A slow warm-up
+behaves as before, and a single 0.1 s spike doesn't start the fans.
 
 ## The in-app switch
 
 The menu has an **Enable Roman's changes** switch (on by default, remembered). It
 covers everything in "Smart profile" above. Off, the app's fan behaviour is the
-original developer's, so the two can be compared without reinstalling. The safety
+original developer's, so the two can be compared without reinstalling. (The
+`thermalforge watch` command always uses the new behaviour.) The safety
 fixes, the efficiency change and the small fixes are not part of the switch.
 
 ## Efficiency
 
 - Upstream PR #80 by Chandrahas Aroori: each sensor's size is cached, so a status read
-  costs one system call per sensor that exists instead of two per sensor in the list.
+  costs one system call per sensor that exists instead of two (plus one for each sensor it lacks).
   Unlike the PR, a sensor is remembered as absent only when the SMC says so, never
   because of a temporary read error.
 
