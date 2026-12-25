@@ -133,27 +133,50 @@ struct MenuBarView: View {
             Divider().padding(.vertical, 4)
 
             // Quick actions
-            HStack(spacing: 8) {
-                // Toggle-as-button holds the system fill while Smart is the active
-                // profile — Apple draws it, it honors .tint, and it adapts to light/dark.
-                Toggle(isOn: Binding(
-                    get: { appState.activeProfile.id == "smart" },
-                    set: { isOn in
-                        if isOn {
-                            appState.setSmart()
-                        } else {
-                            // Turning Smart off returns fans to Apple's default (Silent),
-                            // same as the Default button. Required so the toggle can turn
-                            // off at all — otherwise `get` stays true and snaps it back on.
-                            appState.resetAuto()
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    // Toggle-as-button holds the system fill while Smart is the active
+                    // profile — Apple draws it, it honors .tint, and it adapts to light/dark.
+                    Toggle(isOn: Binding(
+                        get: { appState.activeProfile.id == "smart" },
+                        set: { isOn in
+                            if isOn {
+                                appState.setSmart()
+                            } else {
+                                // Turning Smart off returns fans to Apple's default (Silent),
+                                // same as the Default button. Required so the toggle can turn
+                                // off at all — otherwise `get` stays true and snaps it back on.
+                                appState.resetAuto()
+                            }
                         }
+                    )) {
+                        Label("Smart", systemImage: "fan.fill")
+                            .frame(maxWidth: .infinity)
                     }
-                )) {
-                    Label("Smart", systemImage: "fan.fill")
-                        .frame(maxWidth: .infinity)
+                    .toggleStyle(.button)
+                    .tint(.orange)
+
+                    Toggle(isOn: Binding(
+                        get: { appState.activeProfile.id == FanProfile.smart2.id },
+                        set: { isOn in
+                            if isOn { appState.selectProfile(.smart2) } else { appState.resetAuto() }
+                        }
+                    )) {
+                        Label("Smart 2", systemImage: "fan")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .toggleStyle(.button)
+                    .tint(.orange)
+                    .help("Like Apple, but cooler")
                 }
-                .toggleStyle(.button)
-                .tint(.orange)
+
+                if appState.activeProfile.id == FanProfile.smart2.id {
+                    Text("Smart 2: like Apple, but cooler. Quiet until the chip is hot.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 Button(action: { appState.resetAuto() }) {
                     Label("Default", systemImage: "arrow.counterclockwise")

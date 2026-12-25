@@ -449,10 +449,13 @@ final class AppState: ObservableObject {
         TFLogger.shared.profile("Selected: \(profile.name)")
 
         // Reset to auto when switching to a hands-off profile, OR when taking over
-        // a CLI hold (so its unsupervised hold isn't orphaned). Otherwise active
+        // a CLI hold (so its unsupervised hold isn't orphaned). Also for Smart 2: it
+        // starts much later than the other profiles, so without a reset the fan would
+        // stay at the previous profile's speed until the chip got hot. Otherwise active
         // profiles let tick() ramp from the current temperature. Off-main one-shot
         // on the pump (never coalesced/reordered).
-        if profile.curve.handsOff || profile.id == "smart" || profile.id == "silent" || took {
+        if profile.curve.handsOff || profile.id == "smart" || profile.id == "silent"
+            || profile.id == FanProfile.smart2.id || took {
             commandPump.submit(.resetAuto)
         }
     }

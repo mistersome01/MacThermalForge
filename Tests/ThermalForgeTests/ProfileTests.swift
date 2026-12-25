@@ -22,6 +22,7 @@ struct ProfileTests {
         #expect(FanProfile.selectable(id: "max").id == "max")
         // Smart resolves even though it isn't in `builtIn`.
         #expect(FanProfile.selectable(id: "smart").id == "smart")
+        #expect(FanProfile.selectable(id: "smart2") == FanProfile.smart2)
         // Unknown id (a profile removed in a future version) and nil both fall to Silent.
         #expect(FanProfile.selectable(id: "does-not-exist").id == "silent")
         #expect(FanProfile.selectable(id: nil).id == "silent")
@@ -94,6 +95,8 @@ struct ProfileTests {
         let smartData = try JSONEncoder().encode(FanProfile.smart)
         let smartDecoded = try JSONDecoder().decode(FanProfile.self, from: smartData)
         #expect(smartDecoded == FanProfile.smart)
+        let smart2Data = try JSONEncoder().encode(FanProfile.smart2)
+        #expect(try JSONDecoder().decode(FanProfile.self, from: smart2Data) == FanProfile.smart2)
     }
 
     @Test("Custom profile saves and loads")
@@ -215,6 +218,46 @@ struct ProfileTests {
         #expect(smart.curve.alwaysOn == false)
         #expect(smart.curve.instantEngage == false)
         #expect(smart.curve.sustainedTriggerSec == 6)
+    }
+
+    // MARK: - Smart 2 (like Apple, but cooler)
+
+    @Test("Smart 2 stays off through light work, where Smart already runs the fan")
+    func smart2QuietWhenWarm() {
+        for temp in stride(from: Float(40), to: 65, by: 1) {
+            #expect(FanProfile.smart2.curve.targetPercent(at: temp, fansCurrentlyRunning: false) == nil)
+        }
+        #expect(FanProfile.smart.curve.targetPercent(at: 60, fansCurrentlyRunning: false) != nil)
+    }
+
+    @Test("Smart 2 once started runs at minimum down to 55°C, then stops")
+    func smart2Hysteresis() {
+        let curve = FanProfile.smart2.curve
+        #expect(curve.targetPercent(at: 60, fansCurrentlyRunning: true) == 0.001)
+        #expect(curve.targetPercent(at: 55, fansCurrentlyRunning: true) == nil)
+        #expect(curve.startTemp - curve.stopTemp >= 5)
+    }
+
+    @Test("Smart 2 gets faster with heat and reaches full speed no later than the 95°C override")
+    func smart2ReachesFull() throws {
+        let curve = FanProfile.smart2.curve
+        var last: Float = -1
+        for temp in stride(from: Float(65), through: 95, by: 1) {
+            let pct = try #require(curve.targetPercent(at: temp, fansCurrentlyRunning: true))
+            #expect(pct > last)
+            last = pct
+        }
+        #expect(last == 1.0)
+        #expect(curve.ceilingTemp <= FanProfile.safetyTempThreshold)
+    }
+
+    @Test("Smart 2 slows down more gently than every other profile, so it doesn't surge")
+    func smart2SlowsGently() {
+        let curve = FanProfile.smart2.curve
+        for other in [FanProfile.smart, .balanced, .performance, .max] {
+            #expect(curve.rampDownPerSec < other.curve.rampDownPerSec)
+        }
+        #expect(curve.rampUpPerSec > curve.rampDownPerSec)
     }
 
     @Test("Balanced hysteresis: fans stay on between stop and start temps")

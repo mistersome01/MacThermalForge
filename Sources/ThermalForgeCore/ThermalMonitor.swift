@@ -142,6 +142,7 @@ public final class ThermalMonitor {
     // MARK: - Fan State
 
     private var lastAppliedRPMPercent: Float = 0
+    private var rampDownLimiter = RampDownLimiter()
     private var fansCurrentlyRunning = false
     private var sustainedAboveCount = 0
 
@@ -589,6 +590,7 @@ public final class ThermalMonitor {
         let rampUp = curve.rampUpPerSec * tickInterval
         let rampDown = curve.rampDownPerSec * tickInterval
 
+        if targetPct >= lastAppliedRPMPercent { rampDownLimiter.reset() }
         if targetPct > lastAppliedRPMPercent {
             if !curve.instantEngage {
                 // Governed ramp-up, starting from the fan's real floor (minimum RPM)
@@ -601,11 +603,11 @@ public final class ThermalMonitor {
             // instantEngage: skip governor, jump directly to target
         } else if targetPct < lastAppliedRPMPercent {
             // Ramp-down governor always applies (even for instantEngage profiles)
-            targetPct = max(targetPct, lastAppliedRPMPercent - rampDown)
+            targetPct = rampDownLimiter.limit(target: targetPct, last: lastAppliedRPMPercent, perTick: rampDown)
         }
 
         // Apply if changed meaningfully (threshold scaled for 100ms ticks)
-        if abs(targetPct - lastAppliedRPMPercent) > 0.002 {
+        if abs(targetPct - lastAppliedRPMPercent) > RampDownLimiter.minStep {
             let targetRPM = max(maxRPM * targetPct, minRPM)
             applyCommand(.setRPM(targetRPM))
 
@@ -614,6 +616,7 @@ public final class ThermalMonitor {
             }
 
             lastAppliedRPMPercent = targetPct
+            rampDownLimiter.reset()
             fansCurrentlyRunning = true
             state = .active(profileName: activeProfile.name)
         } else if fansCurrentlyRunning {

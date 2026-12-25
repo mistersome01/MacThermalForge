@@ -223,15 +223,28 @@ extension FanProfile {
                      sustainedTriggerSec: 6)
     )
 
+    /// Smart 2: like Apple, but cooler. Stays off through light work and speeds up
+    /// steadily with temperature, without Smart's rate-of-change boost. The very slow
+    /// ramp-down holds a steady speed through short dips instead of surging.
+    /// On a 14-inch M5 MacBook Pro, Apple was seen holding ~2500 RPM up to 107°C.
+    public static let smart2 = FanProfile(
+        id: "smart2",
+        name: "Smart 2",
+        curve: Curve(stopTemp: 55, startTemp: 65, ceilingTemp: 95,
+                     maxRPMPercent: 1.0, curveShape: .linear,
+                     rampUpPerSec: 0.10, rampDownPerSec: 0.005,
+                     sustainedTriggerSec: 3)
+    )
+
     public static let builtIn: [FanProfile] = [silent, balanced, performance, max]
 
     /// Resolve a persisted profile id to a known profile for launch restore. Searches the
-    /// built-ins plus Smart (which is surfaced via its own button, so it isn't in
+    /// built-ins plus Smart and Smart 2 (which have their own buttons, so they aren't in
     /// `builtIn`). Returns Silent when the id is nil (nothing saved) or unrecognized (a
     /// profile removed or renamed in a later version), so a stale saved id never crashes.
     public static func selectable(id: String?) -> FanProfile {
         guard let id else { return .silent }
-        return (builtIn + [smart]).first { $0.id == id } ?? .silent
+        return (builtIn + [smart, smart2]).first { $0.id == id } ?? .silent
     }
 }
 
